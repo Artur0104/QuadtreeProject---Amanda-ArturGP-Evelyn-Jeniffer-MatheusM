@@ -1,0 +1,11 @@
+Teste a IA diretamente nos seus apps favoritos … Use o Gemini para criar rascunhos e editar conteúdo e acesse o Gemini Pro com a IA de última geração do Google
+package io.github.some_example_name;
+
+import com.badlogic.gdx.Game;
+
+public class Main extends Game {
+    @Override
+    public void create() {
+        setScreen(new BoidSimulationScreen());
+    }
+}

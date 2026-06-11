@@ -1,0 +1,177 @@
+package io.github.some_example_name;
+
+import com.badlogic.gdx.ScreenAdapter;
+import com.badlogic.gdx.graphics.GL20;
+import com.badlogic.gdx.graphics.Texture;
+import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.Input;
+import com.badlogic.gdx.graphics.g2d.BitmapFont;
+import com.badlogic.gdx.graphics.g2d.SpriteBatch;
+import com.badlogic.gdx.graphics.glutils.ShapeRenderer;
+import com.badlogic.gdx.graphics.Color;
+import com.badlogic.gdx.math.Rectangle;
+
+public class BoidSimulationScreen extends ScreenAdapter {
+
+    private Boid[] boids; //lista de chamada
+    private Texture boidTexture;
+    private float spriteWidth = 16f; // Tamanho que a gente quer que apareça na tela
+    private float spriteHeight = 16f; 
+
+    private boolean useParallel = true; // Chavezinha pra ligar/desligar as threads
+    private BitmapFont font; // Pra escrever o FPS na tela
+    private SpriteBatch batch; //desenha imagens
+    private ShapeRenderer shapeRenderer; // A "régua" que desenha as linhas verdes da QuadTree
+    private QuadTree currentQuadtree; // A árvore do frame atual
+
+    // Variáveis pra calcular o FPS sem o PC chorar
+    private long lastFrameTime;
+    private float averageFps = 0;
+    private int fpsCount = 0;
+    private long fpsStartTime = System.currentTimeMillis();
+
+    public BoidSimulationScreen() {
+        // O famoso Setup inicial. Roda uma vez só quando a tela abre.
+        boids = new Boid[800]; 
+        for (int i = 0; i < boids.length; i++) {
+            // Joga os 800 coitados em posições aleatórias pela tela
+            boids[i] = new Boid((float)(Math.random() * 1920), (float)(Math.random() * 1080));
+        }
+        
+        // Carrega a imagem da pastinha de assets
+        boidTexture = new Texture(Gdx.files.internal("sprite_sprite.png")); 
+        
+        font = new BitmapFont();
+        font.setColor(Color.WHITE);
+        batch = new SpriteBatch();
+        shapeRenderer = new ShapeRenderer(); 
+        lastFrameTime = 0;
+    }
+    
+    // Esse é o método que divide o trabalho em grupo
+    private void updateBoidsParallel() {
+        int numThreads = 4; // Vamos dividir pra 4 "alunos"
+        Thread[] threads = new Thread[numThreads];
+        // Se tem 800 boids e 4 threads, cada um pega 200 pra atualizar. Justo.
+        int chunkSize = boids.length / numThreads;
+
+        for (int t = 0; t < numThreads; t++) {
+            final int start = t * chunkSize; // Onde o aluno começa a ler
+            // Se for o último aluno, ele faz até o final pra não sobrar ninguém.
+            final int end = (t == numThreads - 1) ? boids.length : (t + 1) * chunkSize;
+
+            threads[t] = new Thread(() -> {
+                // Cada thread faz o seu pedaço da lista sem atrapalhar a outra
+                for (int i = start; i < end; i++) {
+                    boids[i].update(currentQuadtree);
+                }
+            });
+            threads[t].start(); // Manda o aluno começar a trabalhar
+        }
+
+        // O professor (tela principal) espera todo mundo terminar a parte deles antes de continuar
+        for (Thread thread : threads) {
+            try {
+                thread.join(); // "Join" é tipo "espera esse cara terminar"
+            } catch (InterruptedException e) {
+                e.printStackTrace();
+            }
+        }
+    }
+
+    @Override
+    public void render(float delta) {
+        // Isso aqui roda umas 60 vezes por SEGUNDO. É o coração do rolê.
+
+        // Botão de atalho pra trocar do modo paralelo pro sequencial na hora da apresentação
+        if (Gdx.input.isKeyJustPressed(Input.Keys.SPACE)) {
+            useParallel = !useParallel;
+        }
+
+        long frameStartTime = System.currentTimeMillis();
+
+        // 1. FAZ A QUADTREE DO ZERO
+        // Como a galera costuma se mexer todo frame, a árvore antiga não serve pra mais nada.
+        // A gente cria uma nova pegando a tela inteira (1920x1080) e limite de 5 carinhas por quadrado.
+        currentQuadtree = new QuadTree(new Rectangle(0, 0, 1920, 1080), 5);
+        for (Boid boid : boids) {
+            currentQuadtree.insert(boid);
+        }
+
+        // 2. ATUALIZA A LÓGICA (Faz os cálculos de rotação)
+        if (useParallel) {
+            updateBoidsParallel(); // Manda as threads trabalharem
+        } else {
+            // Faz do jeito preguiçoso, um por um na mesma fila
+            for (Boid boid : boids) {
+                boid.update(currentQuadtree);
+            }
+        }
+
+        // 3. RENDERIZA (Hora de pintar a tela)
+        Gdx.gl.glClearColor(0, 0, 0, 1); // Pinta o fundo de preto
+        Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT); // Limpa o rastro do frame anterior
+        
+        // --- Passo A: Desenhar as figurinhas (Sprites) ---
+        batch.begin(); // Avisa a placa de vídeo: "Vou mandar imagens!"
+        for (Boid boid : boids) {
+            float angle = boid.velocity.angleDeg(); // Descobre pra onde o boid quer olhar
+            
+            // Esse draw gigante é só pra gente conseguir girar a imagem pelo centro dela
+            // (spriteWidth / 2 é o eixo de rotação, tipo colocar o dedo no meio da foto e girar)
+            batch.draw(
+                boidTexture, 
+                boid.position.x - spriteWidth / 2, 
+                boid.position.y - spriteHeight / 2, 
+                spriteWidth / 2, 
+                spriteHeight / 2, 
+                spriteWidth, 
+                spriteHeight, 
+                1f, 
+                1f, 
+                angle, // A rotação em si
+                0, 0, 
+                boidTexture.getWidth(), 
+                boidTexture.getHeight(), 
+                false, false
+            );
+        }
+        batch.end(); // "Acabei de mandar as imagens!"
+
+        // --- Passo B: Desenhar as linhas da QuadTree ---
+        // Sincroniza a câmera das linhas com a câmera dos sprites pra não desenhar torto
+        shapeRenderer.setProjectionMatrix(batch.getProjectionMatrix());
+        shapeRenderer.begin(ShapeRenderer.ShapeType.Line); // Avisa: "Vou mandar linhas agora!"
+        currentQuadtree.draw(shapeRenderer); // Manda a árvore se desenhar recursivamente
+        shapeRenderer.end();
+
+        // --- Passo C: Desenhar os Textinhos na tela (UI) ---
+        lastFrameTime = System.currentTimeMillis() - frameStartTime;
+        float frameTimeSeconds = lastFrameTime / 1000f;
+
+        // Calculadora de FPS de padaria pra não flutuar o número muito rápido
+        fpsCount++;
+        if (System.currentTimeMillis() - fpsStartTime >= 1000) {
+            averageFps = fpsCount;
+            fpsCount = 0;
+            fpsStartTime = System.currentTimeMillis();
+        }
+
+        batch.begin(); // Reabre o caderno de imagens, porque texto é imagem no fundo
+        font.draw(batch, "Modo: " + (useParallel ? "Paralelo" : "Sequencial") + " (Mover desativado)", 10, 1050);
+        font.draw(batch, String.format("Tempo por frame: %.4f s", frameTimeSeconds), 10, 1030);
+        font.draw(batch, "FPS: " + averageFps, 10, 1010);
+        font.draw(batch, "Boids: " + boids.length, 10, 990);
+        batch.end();
+    }
+    
+    @Override
+    public void dispose() {
+        // A tia da limpeza. Quando a tela fecha, tem que jogar isso aqui no lixo 
+        // senão a memória do PC vaza igual balde furado.
+        batch.dispose();
+        font.dispose();
+        boidTexture.dispose();
+        shapeRenderer.dispose(); 
+    }
+}
